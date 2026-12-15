@@ -136,6 +136,11 @@ textarea.input{height:auto;min-height:80px;padding:12px 14px;resize:vertical;lin
 .ev{position:absolute;left:3px;right:3px;border-radius:10px;padding:5px 9px;overflow:hidden;font-size:13px;line-height:1.25;cursor:pointer;box-sizing:border-box}
 .ev .t{font-size:11.5px;font-weight:500;opacity:.78;font-variant-numeric:tabular-nums}
 .ev .n{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ev .rec{position:absolute;right:5px;bottom:4px;opacity:.55;line-height:0}
+.rec-i{display:inline-block;vertical-align:-1px;opacity:.6;margin-left:4px}
+.recbox{display:flex;align-items:center;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:12px;margin-bottom:8px}
+.recbox .grow{min-width:0}
+.recnote{font-size:12.5px;color:var(--ink3);margin-top:4px}
 .ev .s{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;opacity:.85;font-size:12px}
 .ev.paid{opacity:.62}
 .ev.paid::after{content:"";position:absolute;top:7px;right:8px;width:9px;height:5px;border-left:2.4px solid var(--gold);border-bottom:2.4px solid var(--gold);transform:rotate(-45deg)}
@@ -1048,7 +1053,7 @@ if(!DB||DB.v!==5) DB=seed();
 const save=()=>{ try{ localStorage.setItem(STORE,JSON.stringify(DB)); }catch(e){} try{ syncOnSave(); }catch(e){} };
 /* ============ COLLEGAMENTO DATI (Google Sheet) ============ */
 /* ---- aggiornamento automatico dell'app ---- */
-const APP_VER='20261125-095443';
+const APP_VER='20261215-175523';
 let updWait=false;
 function checkUpdate(){ if(APP_VER==='dev'||!navigator.onLine) return;
   fetch('version.txt?t='+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.text():'').then(v=>{ v=(v||'').trim(); if(!v||v===APP_VER) return;
@@ -1111,6 +1116,7 @@ async function syncPull(opts={}){
     if(d.settings&&d.settings[0]) DB.settings=d.settings[0];
     DB.v=5; SY.snap=snapOf(); SY.lastPull=Date.now(); syncStore();
     try{ localStorage.setItem(STORE,JSON.stringify(DB)); }catch(e){}
+    if(recFill()) save();
     SY.err=''; syncState('ok'); if(!opts.silent) render();
     return true;
   }catch(e){ SY.err=String(e.message||e); syncState(e.message==='chiave'?'key':'offline'); }
@@ -1144,6 +1150,33 @@ const ui={ pmode:'day', sel:null, view:'agenda', mode: (isPhone()&&!isShort())?'
 const svc=id=>DB.services.find(s=>s.id===id)||{name:'?',fill:'#eee',txt:'#333',bar:'#999',price:0,dur:30,consumes:[]};
 const cli=id=>DB.clients.find(c=>c.id===id);
 const prod=id=>DB.products.find(p=>p.id===id);
+/* ============ APPUNTAMENTI FISSI (ricorrenti) ============ */
+const REC_WEEKS=12;
+const REC_ICO='<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20.5 12a8.5 8.5 0 1 1-2.6-6.1"/><path d="M20.5 3.5v5h-5"/></svg>';
+function SERIES(){ if(!DB.settings) DB.settings=DEFAULT_SETTINGS(); if(!Array.isArray(DB.settings.series)) DB.settings.series=[]; return DB.settings.series; }
+const serOf=a=>a&&a.rid?SERIES().find(r=>r.id===a.rid):null;
+const recId=(rid,k)=>rid+'-'+k.replace(/-/g,'');
+const recEvery=n=>n==1?'ogni settimana':'ogni '+n+' settimane';
+function recLabel(r){ return `${GIORNI[parse(r.from).getDay()].toLowerCase()} alle ${hm(r.start)} · ${recEvery(r.every||1)}`; }
+function recFill(){
+  const list=(DB.settings&&DB.settings.series)||[]; if(!list.length) return false;
+  const have=new Set(DB.appts.map(a=>a.id)); const end=addDays(parse(TODAY),REC_WEEKS*7); let ch=false;
+  list.forEach(r=>{ if(!r.from||!r.clientId||!(r.services||[]).length) return; const step=7*Math.max(1,r.every||1); const skip=new Set(r.skip||[]);
+    for(let d=parse(r.from); d<=end; d=addDays(d,step)){ const k=ymd(d); if(r.until&&k>r.until) break; if(skip.has(k)) continue; const id=recId(r.id,k); if(have.has(id)) continue;
+      DB.appts.push({id,type:'appt',date:k,start:r.start,dur:r.dur,status:'booked',clientId:r.clientId,services:[...r.services],products:[],note:r.note||'',rid:r.id,rk:k}); have.add(id); ch=true; } });
+  return ch; }
+function recStop(r,k){ r.until=ymd(addDays(parse(k),-1)); DB.appts=DB.appts.filter(a=>!(a.rid===r.id&&a.rk>=k&&a.status==='booked'));
+  if(!DB.appts.some(a=>a.rid===r.id)){ const i=SERIES().indexOf(r); if(i>=0) SERIES().splice(i,1); } }
+function delAppt(id){ const a=DB.appts.find(x=>x.id===id); if(!a) return; const r=serOf(a);
+  const done=msg=>{ save(); closeSheet(); if(ui.sel===id) ui.sel=null; render(); toast(msg); };
+  if(!r){ confirmBox('Eliminare questo appuntamento?','Elimina',()=>{ DB.appts=DB.appts.filter(x=>x.id!==id); done('Eliminato'); }); return; }
+  const c=cli(r.clientId);
+  openSheet(`<div class="sheet-b" style="text-align:center;padding:26px 22px 4px"><div style="font-size:20px;font-weight:700;margin-bottom:6px">Appuntamento fisso</div><div class="muted">${esc(c?c.name:'')} · ${esc(recLabel(r))}</div></div>
+    <div class="sheet-b" style="display:flex;flex-direction:column;gap:10px;padding-top:12px"><button class="btn" id="rd-one" style="height:50px">Elimina solo questo</button><button class="btn danger" id="rd-all" style="height:50px">Elimina questo e tutti i prossimi</button><button class="btn ghost" id="rd-no">Annulla</button></div>`,'md');
+  $('#rd-no').onclick=closeSheet;
+  $('#rd-one').onclick=()=>{ r.skip=[...new Set([...(r.skip||[]),a.rk])]; DB.appts=DB.appts.filter(x=>x.id!==id); done('Eliminato solo questo'); };
+  $('#rd-all').onclick=()=>{ DB.appts=DB.appts.filter(x=>x.id!==id); recStop(r,a.rk); done('Appuntamento fisso interrotto'); };
+}
 const lowCount=()=>DB.products.filter(p=>p.kind!=='attrezzo'&&p.stock<=p.min).length;
 
 /* ============ NAV ============ */
@@ -1176,7 +1209,7 @@ function evHTML(a){
   const narrowWk = !buildGrid._single && innerWidth<900 && innerHeight>500;
   const inner = (h<44) ? `<div class="n"><span class="t">${hm(a.start)}</span> ${nm}${buildGrid._single?` <span class="t" style="font-weight:500">· ${sv}</span>`:''}</div>`
     : `<div class="t">${hm(a.start)}–${hm(a.start+a.dur)}</div><div class="n">${nm}</div>${h>54?`<div class="s">${sv}</div>`:''}`;
-  return `<div class="ev ${a.status}${sel}" style="${style}background:${s.fill};color:${s.txt||'#222'}" data-act="open-appt" data-id="${a.id}">${inner}</div>`;
+  return `<div class="ev ${a.status}${sel}" style="${style}background:${s.fill};color:${s.txt||'#222'}" data-act="open-appt" data-id="${a.id}">${inner}${a.rid&&h>=30?`<span class="rec">${REC_ICO}</span>`:''}</div>`;
 }
 function freeSlots(key){
   const busy=DB.appts.filter(a=>a.date===key&&a.status!=='noshow').sort((a,b)=>a.start-b.start);
@@ -1215,7 +1248,7 @@ function detailPanel(a){
     <div class="dhead"><div class="avatar" style="background:${s.fill};color:${s.txt}">${initials(c.name)}</div><div class="grow" style="min-width:0;cursor:pointer" data-act="goto-client" data-id="${c.id}"><div class="dname">${esc(c.name)}</div><div class="small muted">${esc(c.phone||'')}</div></div>${X}</div>
     <div style="display:flex;gap:6px"><a class="btn sm grow" href="tel:${esc(c.phone)}" style="text-decoration:none">Chiama</a><a class="btn sm grow" href="${wa}" target="_blank" rel="noopener" style="text-decoration:none;color:#1F7A4D">WhatsApp</a></div>
     <div class="dinfo">
-      <div><span>Quando</span><b>${when}</b></div>
+      <div><span>Quando</span><b>${when}</b></div>${serOf(a)?`<div><span>Fisso</span><span>${REC_ICO} ${esc(recLabel(serOf(a)))}</span></div>`:''}
       <div><span>Servizi</span><span>${a.services.map(x=>esc(svc(x).name)).join(' · ')}</span></div>${(a.products||[]).length?`<div><span>Prodotti</span><span>${a.products.map(x=>esc(prod(x.pid)?.name||'')+' ×'+x.qty).join(', ')}</span></div>`:''}
       ${techText(c)?`<div><span>Scheda</span><span class="muted">${esc(techText(c))}</span></div>`:''}
       ${a.note?`<div><span>Note</span><span>${esc(a.note)}</span></div>`:''}
@@ -1250,7 +1283,7 @@ function dayListHTML(d){
     if(a.type==='block'){ rows+=`<div style="display:flex;gap:10px;align-items:center"><div class="ltime">${hm(a.start)}</div><div class="lcard grow" style="background:#F2F5F3;border-style:dashed" data-act="open-appt" data-id="${a.id}"><div class="grow muted" style="font-weight:600">${esc(a.title)} · fino alle ${hm(a.start+a.dur)}</div></div></div>`; }
     else { const s=svc(a.services[0]); const c=cli(a.clientId);
       const right=a.status==='paid'?`<span class="chip ok">Pagato</span>`:a.status==='noshow'?'<span class="chip danger">Non venuta</span>':`<button class="btn sm primary" data-act="pay" data-id="${a.id}">Incassa</button>`;
-      rows+=`<div style="display:flex;gap:10px;align-items:center"><div class="ltime">${hm(a.start)}</div><div class="lcard grow" style="${a.status!=='booked'?'opacity:.7':''}" data-act="open-appt" data-id="${a.id}"><div class="bar" style="background:${s.bar}"></div><div class="grow" style="min-width:0"><div style="font-weight:700;font-size:16px">${esc(c?c.name:'')}</div><div class="small muted">${a.services.map(x=>esc(svc(x).name)).join(' + ')} · ${a.dur} min</div></div>${right}</div></div>`; }
+      rows+=`<div style="display:flex;gap:10px;align-items:center"><div class="ltime">${hm(a.start)}</div><div class="lcard grow" style="${a.status!=='booked'?'opacity:.7':''}" data-act="open-appt" data-id="${a.id}"><div class="bar" style="background:${s.bar}"></div><div class="grow" style="min-width:0"><div style="font-weight:700;font-size:16px">${esc(c?c.name:'')}${a.rid?`<span class="rec-i">${REC_ICO}</span>`:''}</div><div class="small muted">${a.services.map(x=>esc(svc(x).name)).join(' + ')} · ${a.dur} min</div></div>${right}</div></div>`; }
     t=Math.max(t,a.start+a.dur);
   });
   if(isOpen(d) && OPEN_TO-t>=30) rows+=free(t,OPEN_TO);
@@ -1496,7 +1529,7 @@ function newDraft(date,start){
   draft={id:null,type:'appt',date:k,start:start??nextFreeStart(k),clientId:null,services:[],products:[],dur:30,note:'',repeat:0,title:'',presel:false};
   renderDraft();
 }
-function editDraft(a){ draft={products:[],...JSON.parse(JSON.stringify(a)),repeat:0,presel:false}; renderDraft(); }
+function editDraft(a){ draft={products:[],...JSON.parse(JSON.stringify(a)),repeat:0,recScope:'one',presel:false}; renderDraft(); }
 function lastVisit(cid){ return DB.appts.filter(a=>a.clientId===cid&&a.status==='paid').sort((a,b)=>(b.date+pad(b.start)).localeCompare(a.date+pad(a.start)))[0]; }
 function svcListHTML(sel){
   return CATS.map(c=>{ const items=DB.services.filter(s=>s.cat===c.id&&(s.active||sel.includes(s.id))); if(!items.length) return '';
@@ -1533,7 +1566,7 @@ function renderDraft(){
       </div>
       <div class="na-col">
         <div class="row"><div class="field"><label>Giorno</label><input class="input" type="date" id="ddate" value="${d.date}"></div><div class="field" style="max-width:130px"><label>Ora</label><select class="input" id="dstart">${timeOpts(d.start)}</select></div></div>
-        <div class="row"><div class="field"><label>Durata</label><div class="stepper"><button data-act="d-dur" data-k="-15">−</button><span>${d.dur} min</span><button data-act="d-dur" data-k="15">+</button></div></div><div class="field"><label>Ripeti</label><select class="input" id="drep"><option value="0">Mai</option><option value="1" ${d.repeat==1?'selected':''}>Ogni settimana (x4)</option><option value="2" ${d.repeat==2?'selected':''}>Ogni 2 settimane (x4)</option><option value="4" ${d.repeat==4?'selected':''}>Ogni 4 settimane (x4)</option></select></div></div>
+        <div class="row"><div class="field"><label>Durata</label><div class="stepper"><button data-act="d-dur" data-k="-15">−</button><span>${d.dur} min</span><button data-act="d-dur" data-k="15">+</button></div></div>${serOf(d)?`<div class="field"><label>Appuntamento fisso</label><select class="input" id="drscope"><option value="one">Cambia solo questo</option><option value="all" ${d.recScope==='all'?'selected':''}>Cambia anche i prossimi</option></select></div>`:`<div class="field"><label>Ripeti</label><select class="input" id="drep"><option value="0">Mai</option>${[1,2,3,4,5,6,8].map(n=>`<option value="${n}" ${d.repeat==n?'selected':''}>${n==1?'Ogni settimana':'Ogni '+n+' settimane'}</option>`).join('')}</select></div>`}</div>${serOf(d)?`<div class="recnote">${REC_ICO} Fisso: ${esc(recLabel(serOf(d)))}</div>`:d.repeat?`<div class="recnote">${REC_ICO} Si ripete da solo ${recEvery(d.repeat)}, finché non lo togli</div>`:''}
         <div>${lab('Prodotti acquistati')}<div style="display:flex;flex-direction:column;gap:8px">${prods}<button class="add-dashed" data-act="d-add-prod">${ICONS.plus}Aggiungi prodotto</button></div><div class="small muted" style="margin-top:6px">Il magazzino si aggiorna quando incassi l'appuntamento.</div></div>
         <div class="field" style="margin:0"><label>Note</label><textarea class="input" id="dnote" rows="2" placeholder="Note per questo appuntamento">${esc(d.note)}</textarea></div>
         ${warn}
@@ -1553,7 +1586,8 @@ function bindDraftInputs(){
   const dd=$('#ddate'); if(dd) dd.onchange=()=>{ draft.date=dd.value; renderDraft(); };
   const ds=$('#dstart'); if(ds) ds.onchange=()=>{ draft.start=+ds.value; renderDraft(); };
   const de=$('#dend'); if(de) de.onchange=()=>{ draft.dur=Math.max(15,+de.value-draft.start); };
-  const dr=$('#drep'); if(dr) dr.onchange=()=>{ draft.repeat=+dr.value; };
+  const dr=$('#drep'); if(dr) dr.onchange=()=>{ draft.repeat=+dr.value; renderDraft(); };
+  const dsc=$('#drscope'); if(dsc) dsc.onchange=()=>{ draft.recScope=dsc.value; };
   const dn=$('#dnote'); if(dn) dn.oninput=()=>{ draft.note=dn.value; };
   const bt=$('#btitle'); if(bt) bt.oninput=()=>{ draft.title=bt.value; };
 }
@@ -1628,14 +1662,24 @@ function saveDraft(){
   }
   const base={id:d.id||uid(),type:d.type,date:d.date,start:d.start,dur:d.dur,status:d.status||'booked'};
   if(d.type==='appt'){ Object.assign(base,{clientId:d.clientId,services:d.services,products:d.products||[],note:d.note,payment:d.payment}); } else base.title=d.title;
-  let moved=false;
-  if(d.id){ const i=DB.appts.findIndex(a=>a.id===d.id); const old=DB.appts[i]; moved=old.date!==base.date||old.start!==base.start; if(old.wa) base.wa=moved?{}:old.wa; DB.appts[i]=base; }
-  else {
-    DB.appts.push(base);
-    if(d.repeat){ for(let i=1;i<=4;i++){ const nd=ymd(addDays(parse(d.date),7*d.repeat*i)); DB.appts.push({...base,id:uid(),date:nd,products:[]}); } }
+  let moved=false, recMsg='';
+  const r0=d.type==='appt'?serOf(d):null;
+  if(r0){ base.rid=r0.id; base.rk=d.rk; }
+  if(d.type==='appt' && !r0 && d.repeat){
+    const r={id:'r'+uid(),clientId:base.clientId,services:[...base.services],start:base.start,dur:base.dur,every:d.repeat,from:base.date,skip:[],note:''};
+    SERIES().push(r); base.rid=r.id; base.rk=base.date; base.id=recId(r.id,base.date); recMsg='Appuntamento fisso salvato: '+recEvery(d.repeat);
   }
+  if(r0 && d.recScope==='all'){
+    const cut=d.rk<base.date?d.rk:base.date;
+    DB.appts=DB.appts.filter(a=>!(a.rid===r0.id && a.id!==d.id && a.rk>=cut && a.status==='booked'));
+    Object.assign(r0,{clientId:base.clientId,services:[...base.services],start:base.start,dur:base.dur,from:base.date,skip:(r0.skip||[]).filter(k=>k<cut)}); delete r0.until;
+    base.rk=base.date; base.id=recId(r0.id,base.date); recMsg='Aggiornati anche i prossimi';
+  }
+  if(d.id){ const i=DB.appts.findIndex(a=>a.id===d.id); const old=DB.appts[i]; moved=old.date!==base.date||old.start!==base.start; if(old.wa) base.wa=moved?{}:old.wa; DB.appts[i]=base; }
+  else DB.appts.push(base);
+  if(base.rid) recFill();
   const wasEdit=!!d.id;
-  save(); closeSheet(); ui.view='agenda'; ui.date=parse(d.date); if(wasEdit) ui.sel=base.id; render(); toast(wasEdit?'Appuntamento aggiornato':(d.type==='block'?'Blocco inserito':'Appuntamento salvato'));
+  save(); closeSheet(); ui.view='agenda'; ui.date=parse(d.date); if(wasEdit) ui.sel=base.id; render(); toast(recMsg||(wasEdit?'Appuntamento aggiornato':(d.type==='block'?'Blocco inserito':'Appuntamento salvato')));
   if(base.type==='appt'&&(!wasEdit||moved)) setTimeout(()=>askConfirmMsg(base,wasEdit),350);
 }
 
@@ -1657,7 +1701,7 @@ function openAppt(id){
       <div class="sel-client" style="margin-bottom:14px;cursor:pointer" data-act="goto-client" data-id="${c.id}"><div class="avatar">${initials(c.name)}</div><div class="grow"><div style="font-weight:700;font-size:18px">${esc(c.name)}</div><div class="small muted">${esc(c.phone)}</div></div><span class="muted small">Scheda ›</span></div>
       <div class="row" style="margin-bottom:12px"><a class="btn" href="tel:${esc(c.phone)}" style="text-decoration:none">Chiama</a><a class="btn" href="${wa}" target="_blank" rel="noopener" style="text-decoration:none;color:#1F7A4D">WhatsApp</a></div>
       <div class="card" style="padding:4px 14px">
-        <div class="det-row"><div class="k">Quando</div><div class="v">${when}</div></div>
+        <div class="det-row"><div class="k">Quando</div><div class="v">${when}</div></div>${serOf(a)?`<div class="det-row"><div class="k">Fisso</div><div class="v">${REC_ICO} ${esc(recLabel(serOf(a)))}</div></div>`:''}
         <div class="det-row"><div class="k">Servizi</div><div class="v">${a.services.map(x=>`${esc(svc(x).name)} <span class="muted">· ${eur(svc(x).price)}</span>`).join('<br>')}</div></div>
         ${prods?`<div class="det-row"><div class="k">Prodotti</div><div class="v">${prods}</div></div>`:''}
         ${a.note?`<div class="det-row"><div class="k">Note</div><div class="v">${esc(a.note)}</div></div>`:''}
@@ -1847,6 +1891,7 @@ function renderClientDetail(){
     <div class="row"><a class="btn cact" href="tel:${esc(c.phone)}" style="text-decoration:none">Chiama</a><a class="btn cact" href="${wa}" target="_blank" rel="noopener" style="text-decoration:none">WhatsApp</a><button class="btn primary cact" data-act="book-client" data-id="${c.id}">Prenota</button></div>
     <div class="cd-stats">${[[st.past.length,'visite'],[eur(st.spent),'spesa totale'],[st.last?fmtDate(st.last.date):'—','ultima visita'],[st.next?fmtDate(st.next.date)+' · '+hm(st.next.start):'—','prossimo']].map(([v,l])=>`<div><b>${v}</b><small>${l}</small></div>`).join('')}</div>
     <div class="cd-sec"><div class="cd-title"><h3>Scheda cliente</h3><span class="grow"></span>${ui.techEdit?`<button class="btn sm ghost" data-act="tech-cancel">Annulla</button><button class="btn sm primary" data-act="save-tech" data-id="${c.id}">Salva</button>`:`<button class="btn sm ghost" data-act="tech-edit">Modifica</button>`}</div>${ui.techEdit?techEdit:techView}</div>
+    ${SERIES().filter(r=>r.clientId===c.id&&(!r.until||r.until>=TODAY)).map((r,i)=>`<div class="cd-sec"><div class="cd-title"><h3>${REC_ICO} Appuntamento fisso</h3></div><div class="recbox"><div class="grow"><b>${esc(recLabel(r))}</b>${r.until?`<div class="small" style="color:var(--danger)">Fino al ${fmtDate(r.until)}</div>`:''}<div class="small muted">${r.services.map(x=>esc(svc(x).name)).join(' + ')}</div></div><button class="btn sm ghost" style="color:var(--danger)" data-act="rec-stop" data-id="${r.id}">Togli</button></div></div>`).join('')}
     <div class="cd-sec privacy"><div class="grow"><b>Consenso privacy</b><div class="small muted">${c.privacy?'Firmato il '+fmtDate(c.privacy):'Non registrato'}</div></div>${tgl(!!c.privacy,'privacy',`data-id="${c.id}"`)}</div>
     <div class="cd-sec"><div class="cd-title"><h3>Storico</h3></div>${visits.length?visits.map(a=>`<div class="hist"><div style="width:84px" class="small muted">${fmtDate(a.date)}</div><div class="grow small"><b>${a.services.map(x=>esc(svc(x).name)).join(' + ')}</b>${a.payment&&a.payment.items.some(i=>i.kind==='prodotto')?'<br><span class="muted">+ '+a.payment.items.filter(i=>i.kind==='prodotto').map(i=>esc(i.label)).join(', ')+'</span>':''}</div><div style="font-weight:700" class="small">${a.status==='paid'?eur(a.payment.total):'<span class="tag warn">Non venuta</span>'}</div></div>`).join(''):'<div class="empty" style="padding:16px">Ancora nessuna visita</div>'}</div>
   </div>`;
@@ -2274,7 +2319,8 @@ document.addEventListener('click',e=>{
     case 'goto-today': ui.view='agenda'; ui.date=new Date(); ui.date.setHours(0,0,0,0); ui.mode='day'; render(); break;
     case 'new-at': newDraft(t.dataset.d,+t.dataset.m); break;
     case 'edit-appt': editDraft(DB.appts.find(a=>a.id===id)); break;
-    case 'del-appt': confirmBox('Eliminare questo appuntamento?','Elimina',()=>{ DB.appts=DB.appts.filter(a=>a.id!==id); save(); closeSheet(); render(); toast('Eliminato'); }); break;
+    case 'del-appt': delAppt(id); break;
+    case 'rec-stop': { const r=SERIES().find(x=>x.id===id); if(!r) break; confirmBox('Togliere questo appuntamento fisso?<div class="small muted" style="font-weight:400;margin-top:6px">Restano gli appuntamenti passati. Spariscono quelli da oggi in poi.</div>','Togli',()=>{ recStop(r,TODAY); save(); closeSheet(); render(); toast('Appuntamento fisso tolto'); }); break; }
     case 'noshow': { const a=DB.appts.find(x=>x.id===id); a.status='noshow'; save(); closeSheet(); render(); toast('Segnata come non presentata'); break; }
     case 'reopen': { const a=DB.appts.find(x=>x.id===id); if(a.status==='paid') a.payment.items.filter(i=>i.productId).forEach(i=>{const p=prod(i.productId); if(p) p.stock+=(i.qty||1);}); a.status='booked'; delete a.payment; save(); closeSheet(); render(); toast('Stato annullato'); break; }
     case 'pay': e.stopPropagation(); openPay(id); break;
@@ -2341,6 +2387,7 @@ const layoutKey=()=>isPhone()+'/'+isShort()+'/'+isStack();
 let lastP=layoutKey();
 addEventListener('orientationchange',()=>setTimeout(render,300));
 addEventListener('resize',()=>{ const k=layoutKey(); if(lastP!==k){ lastP=k; if(isShort()) ui.mode='week'; ui.sel=null; renderAgenda._keep=false; render(); } });
+if(recFill()) save();
 setInterval(()=>{ if(ui.view==='agenda' && !$('#overlay').classList.contains('show')){ const st=$('#calbody')?.scrollTop; renderAgenda(); if(st!=null&&$('#calbody')) $('#calbody').scrollTop=st; } },60000);
 render();
 if(S().pin.on) showLock(); else unlocked=true;
